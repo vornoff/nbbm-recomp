@@ -1,0 +1,4 @@
+// Windows resources: icon (made from packaging/nbbm-launcher.png by tools/build_windows.sh) and manifest
+#include <winuser.h>
+1 ICON "nbbm-launcher.ico"
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "nbbm-launcher.manifest"

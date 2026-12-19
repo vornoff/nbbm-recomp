@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ninja Baseball Bat Man Launcher
+Comment=Runs the arcade game as statically recompiled native code
+Exec=nbbm-launcher
+Icon=nbbm-launcher
+Categories=Game;
+Terminal=false
