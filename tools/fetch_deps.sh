@@ -113,4 +113,8 @@ if [ ! -f "$OUT/$LIB" ]; then
     cp "$SRC/include/librashader.h" "$OUT/" 2>/dev/null || find "$SRC" -name librashader.h -path '*include*' -exec cp {} "$OUT/" \; -quit
     cp "$SRC/LICENSE.md" "$OUT/LICENSE.md" 2>/dev/null || true
 fi
+# the header is the same for every target; the Makefile and the Windows build read it from librashader/
+mkdir -p "$DEPS/librashader"
+[ -f "$DEPS/librashader/librashader.h" ] || cp "$OUT/librashader.h" "$DEPS/librashader/"
+[ -f "$DEPS/librashader/LICENSE.md" ] || cp "$OUT/LICENSE.md" "$DEPS/librashader/"
 echo "$DEPS"
