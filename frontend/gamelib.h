@@ -22,6 +22,7 @@ struct GameApi {
     void (*set_scores)(const uint8_t *table);
     int (*scores)(uint8_t *table);
     void (*set_stage)(int index);
+    unsigned (*peek)(unsigned address);
 };
 
 enum BuildState { BUILD_IDLE, BUILD_RUNNING, BUILD_DONE, BUILD_FAILED };

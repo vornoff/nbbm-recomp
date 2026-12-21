@@ -32,6 +32,7 @@ strip --strip-debug "$BIN/nbbm-launcher"   # keep the exported symbols (FM synth
 cp "$DEPS/librashader/librashader.so" "$LIB/nbbm-launcher/"
 cp "$DEPS/fonts/PressStart2P-Regular.ttf" "$DEPS/fonts/OFL.txt" "$SHARE/fonts/"
 cp -R "$DEPS/shaders" "$SHARE/shaders"
+mkdir -p "$SHARE/tools" && cp "$ROOT/tools/update_launcher.py" "$SHARE/tools/"   # UPDATES in the main menu
 
 # the translator: every module translate.py and samples.py import, and what the game library is built from
 python3 - "$ROOT" "$SHARE/translator" <<'PY'
@@ -84,6 +85,9 @@ notice() { [ -f "$2" ] && cp "$2" "$DOC/$1" || { echo "missing licence file: $2"
 notice imgui-LICENSE.txt "$DEPS/imgui/LICENSE.txt"
 notice librashader-LICENSE.md "$DEPS/librashader/LICENSE.md"
 notice miniz-LICENSE "$DEPS/miniz/LICENSE"
+notice gekkonet-LICENSE "$DEPS/gekkonet/LICENSE"
+notice zpp_bits-LICENSE "$DEPS/gekkonet/thirdparty/zpp/LICENSE"
+notice libjuice-LICENSE-MPL-2.0 "$DEPS/libjuice/LICENSE"
 if [ -f "$(dirname "$YMFM")/LICENSE" ]; then cp "$(dirname "$YMFM")/LICENSE" "$DOC/ymfm-LICENSE"; fi
 for n in SDL2 sdl2-compat SDL3; do
     for f in /usr/share/licenses/$n/LICENSE* /usr/share/doc/libsdl*/copyright; do [ -f "$f" ] && cp "$f" "$DOC/$n-$(basename "$f")"; done

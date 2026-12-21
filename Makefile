@@ -32,12 +32,43 @@ SDL_CFLAGS = $(shell sdl2-config --cflags)
 SDL_LIBS = $(shell sdl2-config --libs)
 LAUNCHER_CXXFLAGS = -O2 -std=c++17 -Wall -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -DNBBM_VERSION='"$(VERSION)"' \
 	$(if $(FM_OBJS),-DNBBM_WITH_FM) -Ifrontend -I$(IMGUI) -I$(IMGUI)/backends -I$(MINIZ) \
-	-I$(DEPS)/librashader $(SDL_CFLAGS)
+	-I$(DEPS)/librashader -I$(GEKKO)/include -I$(JUICE)/include $(SDL_CFLAGS)
 LAUNCHER_SRC = frontend/launcher.cpp frontend/neoui.cpp frontend/settings.cpp frontend/romset.cpp \
 	frontend/fullscreen.cpp frontend/gamelib.cpp frontend/savestate.cpp
 IMGUI_SRC = imgui.cpp imgui_draw.cpp imgui_tables.cpp imgui_widgets.cpp imgui_impl_sdl2.cpp imgui_impl_opengl3.cpp
+# online play: GekkoNet's GekkoLib (rollback) and libjuice (ICE), both static
+GEKKO = $(DEPS)/gekkonet
+JUICE = $(DEPS)/libjuice
+GEKKO_SRC = backend event game_session gekkonet input log net player replay replay_session spectator_session \
+	storage stress_session sync
+JUICE_SRC = addr agent base64 conn conn_mux conn_poll conn_thread const_time crc32 hash hmac ice juice log random \
+	server stun tcp timestamp turn udp
+NET_OBJS = $(LAUNCHER_OBJ)/netplay.o $(patsubst %,$(LAUNCHER_OBJ)/gekko/%.o,$(GEKKO_SRC)) \
+	$(patsubst %,$(LAUNCHER_OBJ)/juice/%.o,$(JUICE_SRC))
 LAUNCHER_OBJS = $(patsubst frontend/%.cpp,$(LAUNCHER_OBJ)/%.o,$(LAUNCHER_SRC)) \
-	$(patsubst %.cpp,$(LAUNCHER_OBJ)/imgui/%.o,$(IMGUI_SRC)) $(LAUNCHER_OBJ)/miniz.o $(LAUNCHER_OBJ)/platform.o
+	$(patsubst %.cpp,$(LAUNCHER_OBJ)/imgui/%.o,$(IMGUI_SRC)) $(LAUNCHER_OBJ)/miniz.o $(LAUNCHER_OBJ)/platform.o $(NET_OBJS)
+
+$(LAUNCHER_OBJ)/netplay.o: frontend/netplay.c frontend/netplay.h VERSION | $(GEKKO)/include/gekkonet.h
+	@mkdir -p $(@D)
+	$(CC) -O2 -Wall -DNBBM_VERSION='"$(VERSION)"' -DGEKKONET_STATIC -DJUICE_STATIC -I$(GEKKO)/include -I$(JUICE)/include \
+		$(SDL_CFLAGS) -c $< -o $@
+
+$(LAUNCHER_OBJ)/gekko/%.o: $(GEKKO)/src/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) -O2 -std=gnu++20 -w -DGEKKONET_STATIC -DGEKKONET_NO_ASIO -I$(GEKKO)/include -I$(GEKKO)/include/private \
+		-I$(GEKKO)/thirdparty -ffile-prefix-map=$(CURDIR)=. -c $< -o $@
+
+$(LAUNCHER_OBJ)/juice/%.o: $(JUICE)/src/%.c
+	@mkdir -p $(@D)
+	$(CC) -O2 -w -DJUICE_STATIC -DNO_SERVER -DUSE_NETTLE=0 -DRELEASE=1 -I$(JUICE)/include -I$(JUICE)/include/juice \
+		-ffile-prefix-map=$(CURDIR)=. -c $< -o $@
+
+$(GEKKO)/src/%.cpp:
+	tools/fetch_deps.sh
+$(JUICE)/src/%.c:
+	tools/fetch_deps.sh
+$(GEKKO)/include/gekkonet.h:
+	tools/fetch_deps.sh
 
 .PHONY: deps
 deps $(IMGUI)/imgui.h $(MINIZ)/miniz.c $(DEPS)/librashader/librashader.h:
@@ -47,7 +78,7 @@ $(LAUNCHER_OBJ)/platform.o: frontend/platform.c frontend/platform.h
 	@mkdir -p $(@D)
 	$(CC) -O2 -Wall -c $< -o $@
 
-$(LAUNCHER_OBJ)/%.o: frontend/%.cpp $(wildcard frontend/*.h) VERSION | $(IMGUI)/imgui.h $(MINIZ)/miniz.c $(DEPS)/librashader/librashader.h
+$(LAUNCHER_OBJ)/%.o: frontend/%.cpp $(wildcard frontend/*.h) VERSION | $(IMGUI)/imgui.h $(MINIZ)/miniz.c $(DEPS)/librashader/librashader.h $(GEKKO)/include/gekkonet.h
 	@mkdir -p $(@D)
 	$(CXX) $(LAUNCHER_CXXFLAGS) -c $< -o $@
 

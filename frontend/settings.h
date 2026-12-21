@@ -63,6 +63,16 @@ struct Settings {
     bool demo_sound = true;
     bool any_button_start = true;
     bool save_scores = true;             /* keep the high score table between sessions */
+    /* online play */
+    int net_port = 7000;                 /* UDP port of this side */
+    std::string net_host;                /* the host last joined (address or name, with :port if not 7000) */
+    int net_delay = 2;                   /* input delay in frames */
+    bool net_code = false;               /* connect by codes (ICE) instead of the host's address */
+    int net_players = 2;                 /* host: players in the session (3 and 4 need the 4-player cabinet) */
+    std::string net_stun = "stun.cloudflare.com:3478";   /* by codes: asked for the public address */
+    /* updates (AppImage and Windows package only) */
+    bool auto_check_updates = false;     /* ask GitHub once at startup */
+    bool auto_install_updates = false;   /* then install and restart while no game runs */
     InputMap input;
     HotkeyMap hotkeys;
     Settings() { input_defaults(input); hotkey_defaults(hotkeys); }

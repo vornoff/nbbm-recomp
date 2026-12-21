@@ -2,8 +2,8 @@
 
 ## Neo Geo Launcher (MIT)
 
-`neoui.h`, `neoui.cpp`, `fullscreen.h`, `fullscreen.cpp`, `platform.h` and `platform.c` are adapted from Neo Geo
-Launcher; `tools/build_windows.sh` and `packaging/windows/` follow its Windows package. Parts of
+`neoui.h`, `neoui.cpp`, `fullscreen.h`, `fullscreen.cpp`, `platform.h`, `platform.c`, `netplay.h` and `netplay.c`
+are adapted from Neo Geo Launcher, and so is `tools/update_launcher.py` (updates from GitHub releases); `tools/build_windows.sh` and `packaging/windows/` follow its Windows package. Parts of
 `launcher.cpp` (picture path, librashader loading, preset browser, display, controls and in-game menu pages) and
 the layout of `settings.h` follow its `present.cpp`, `gui.cpp`, `controls_ui.cpp` and `settings.h`.
 
@@ -34,6 +34,8 @@ the layout of `settings.h` follow its `present.cpp`, `gui.cpp`, `controls_ui.cpp
 | --- | --- | --- |
 | Dear ImGui 1.93.1 | MIT | menu drawing |
 | ymfm (commit ecae2f5) | BSD-3-Clause | FM synthesis, linked into the launcher |
+| GekkoNet, GekkoLib only (commit 14cbd83), with zpp_bits | BSD-2-Clause; zpp_bits MIT | rollback for online play, linked into the launcher |
+| libjuice (commit 933814f) | MPL-2.0 | online play by codes (ICE/STUN), linked into the launcher unchanged |
 | MAME `src/mame/irem/irem_cpu.cpp` (tag mame0285) | BSD-3-Clause (Bryan McPhail) | opcode table of the encrypted sound CPU, shipped with the translator |
 | miniz 3.1.2 | MIT | reading ROM zips, PNG screenshots |
 | librashader 0.12.1 (built from source) | MPL-2.0 | slang shader presets, opened at run time |

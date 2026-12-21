@@ -6,6 +6,7 @@
 #   translator/        translate.py and its modules, the runtime headers, frontend/core.c, MAME's opcode table
 #   python/            Python's official embeddable package with Capstone (decodes the main program)
 #   tcc/               TinyCC: compiles the translated game into game.dll (about a second)
+#   tools/             update_launcher.py: UPDATES in the main menu (run with the bundled Python)
 #   shaders/, fonts/, licenses/, README.md
 #
 # Settings, save states, high scores and the translated game go to user\ inside the folder. No game data and
@@ -58,6 +59,18 @@ build "$CC" "$MINIZ/miniz.c" -O2 -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I"$MINIZ"
 build "$CC" "$ROOT/frontend/platform.c" -O2 -Wall
 build "$CXX" "$ROOT/frontend/fm_state.cpp" -O2 -std=c++17 -I"$YMFM"
 build "$CXX" "$YMFM/ymfm_opm.cpp" -O2 -std=c++17 -I"$YMFM"
+# online play: GekkoNet's GekkoLib (rollback) and libjuice (ICE), static as on Linux
+GEKKO="$FDEPS/gekkonet" JUICE="$FDEPS/libjuice"
+build "$CC" "$ROOT/frontend/netplay.c" -O2 -Wall -DNBBM_VERSION=\"$VERSION\" -DGEKKONET_STATIC -DJUICE_STATIC \
+    -I"$GEKKO/include" -I"$JUICE/include" $SDLF
+for f in "$GEKKO"/src/*.cpp; do
+    build "$CXX" "$f" -O2 -std=gnu++20 -w -DGEKKONET_STATIC -DGEKKONET_NO_ASIO -I"$GEKKO/include" -I"$GEKKO/include/private" \
+        -I"$GEKKO/thirdparty"
+done
+for f in "$JUICE"/src/*.c; do
+    build "$CC" "$f" -O2 -w -DJUICE_STATIC -DNO_SERVER -DUSE_NETTLE=0 -DRELEASE=1 -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
+        -I"$JUICE/include" -I"$JUICE/include/juice"
+done
 # icon: the PNG inside an ICO container (Windows Vista and later read PNG icons)
 python3 - "$ROOT/packaging/nbbm-launcher.png" "$OBJ/nbbm-launcher.ico" <<'PY'
 import struct, sys
@@ -69,7 +82,7 @@ PY
 cp "$ROOT/packaging/windows/nbbm-launcher.manifest" "$ROOT/packaging/windows/nbbm-launcher.rc" "$OBJ/"
 x86_64-w64-mingw32-windres "$OBJ/nbbm-launcher.rc" -O coff -o "$OBJ/resources.o"
 # no console window; MinGW's runtime linked in, only SDL2.dll and system DLLs stay dynamic
-$CXX -mwindows -static $objs "$OBJ/resources.o" "$MINGW/lib/libSDL2.dll.a" -lopengl32 -lwinmm -o "$OBJ/nbbm-launcher.exe"
+$CXX -mwindows -static $objs "$OBJ/resources.o" "$MINGW/lib/libSDL2.dll.a" -lopengl32 -lwinmm -lws2_32 -lbcrypt -liphlpapi -o "$OBJ/nbbm-launcher.exe"
 x86_64-w64-mingw32-strip "$OBJ/nbbm-launcher.exe"
 
 # --- TinyCC for Windows, built from source (a Linux-hosted cross tcc compiles its runtime) ---
@@ -92,7 +105,8 @@ WHEEL="$DEPS/capstone-$CAPSTONE_VERSION-py3-none-win_amd64.whl"
 [ -f "$WHEEL" ] || pip download -q "capstone==$CAPSTONE_VERSION" --platform win_amd64 --only-binary=:all: --no-deps -d "$DEPS"
 
 # --- assemble ---
-rm -rf "$PKG" && mkdir -p "$PKG/translator/frontend" "$PKG/licenses" "$PKG/fonts" "$PKG/tcc" "$PKG/python"
+rm -rf "$PKG" && mkdir -p "$PKG/translator/frontend" "$PKG/licenses" "$PKG/fonts" "$PKG/tcc" "$PKG/python" "$PKG/tools"
+cp "$ROOT/tools/update_launcher.py" "$PKG/tools/"   # UPDATES in the main menu
 cp "$OBJ/nbbm-launcher.exe" "$PKG/"
 cp "$MINGW/bin/SDL2.dll" "$PKG/"
 if strings "$MINGW/bin/SDL2.dll" | grep -q 'SDL3.dll'; then cp "$MINGW/bin/SDL3.dll" "$PKG/"; fi   # sdl2-compat
@@ -152,6 +166,9 @@ for d in mingw64-SDL2 mingw64-sdl2-compat mingw64-SDL3; do
     [ -f "/usr/share/licenses/$d/LICENSE.txt" ] && cp "/usr/share/licenses/$d/LICENSE.txt" "$PKG/licenses/${d#mingw64-}-LICENSE.txt"
 done
 notice librashader-LICENSE-MPL-2.0.md "$FDEPS/librashader/LICENSE.md"
+notice gekkonet-LICENSE.txt "$FDEPS/gekkonet/LICENSE"
+notice zpp_bits-LICENSE.txt "$FDEPS/gekkonet/thirdparty/zpp/LICENSE"
+notice libjuice-LICENSE-MPL-2.0.txt "$FDEPS/libjuice/LICENSE"
 # the MinGW-w64 runtime and GCC's C++ runtime (runtime library exception) are linked into nbbm-launcher.exe
 # (and librashader.dll)
 for f in COPYING3 COPYING.RUNTIME; do

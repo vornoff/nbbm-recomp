@@ -258,9 +258,10 @@ bool game_open(GameApi &api, std::string &error)
     SYM(set_scores, "core_set_scores");
     SYM(scores, "core_scores");
     SYM(set_stage, "core_set_stage");
+    SYM(peek, "core_peek");
 #undef SYM
     if (!api.open || !api.frame || !api.render || !api.inputs || !api.pc || !api.audio_load || !api.audio ||
-        !api.set_dips || !api.set_scores || !api.scores || !api.set_stage) {
+        !api.set_dips || !api.set_scores || !api.scores || !api.set_stage || !api.peek) {
         error = std::string(LIB) + " lacks the core functions";
         return false;
     }

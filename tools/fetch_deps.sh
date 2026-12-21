@@ -8,6 +8,8 @@
 #   build/deps/shaders/        the bundled slang presets (tools/vendor_shaders.py; libretro/slang-shaders)
 #   build/deps/ymfm/           ymfm (BSD-3-Clause), the YM2151 (FM) synthesis
 #   build/deps/irem_cpu.cpp    MAME's src/mame/irem/irem_cpu.cpp (BSD-3-Clause): the sound CPU's opcode table
+#   build/deps/gekkonet/       GekkoNet's GekkoLib (BSD-2-Clause, with zpp_bits, MIT): rollback for online play
+#   build/deps/libjuice/       libjuice (MPL-2.0): ICE/STUN for online play by codes
 #   build/deps/librashader/    librashader.h and librashader.so (MPL-2.0), built from source with cargo
 #   build/deps/librashader-windows/librashader.dll   with "windows" as argument (MinGW cross build)
 #
@@ -31,6 +33,10 @@ YMFM_COMMIT=ecae2f5e6ff2a1d35f0bf062b4ec0f019e31ee26
 YMFM_SHA256=41e090d315d7f7eb7bb6ddeccfd8c661f4837e9170329885e36c7daf014ca72b
 MAME_TAG=mame0285
 IREM_CPU_SHA256=ec10edd0116e39793ee4b27af3fec5d8506f0af12bbf443d29fbd588c055410c
+GEKKONET_COMMIT=14cbd83db794049fab0ab7940d83345298117b7d
+GEKKONET_SHA256=3138dbbce69f37125b544541ca4b174cf67ccddb7a200dad0e2a6ec488c344ba
+LIBJUICE_COMMIT=933814f4ebf9cbe5546e705dafec9c72d12214c9
+LIBJUICE_SHA256=4586912d94fe819ed1a1262d954895b350018f307f64e63712d10080ac568510
 LIBRASHADER_VERSION=0.12.1
 LIBRASHADER_SHA256=dfa1098ac5bda745bf0e0fc4797b0af441baaaae4b3c7f2982503d468cec9548
 
@@ -61,6 +67,29 @@ fi
 if [ ! -f "$DEPS/irem_cpu.cpp" ]; then
     get "https://raw.githubusercontent.com/mamedev/mame/$MAME_TAG/src/mame/irem/irem_cpu.cpp" "irem_cpu-$MAME_TAG.cpp" "$IREM_CPU_SHA256"
     cp "$DL/irem_cpu-$MAME_TAG.cpp" "$DEPS/irem_cpu.cpp"
+fi
+
+if [ ! -f "$DEPS/gekkonet/include/gekkonet.h" ]; then
+    get "https://github.com/HeatXD/GekkoNet/archive/$GEKKONET_COMMIT.tar.gz" "gekkonet-$GEKKONET_COMMIT.tar.gz" "$GEKKONET_SHA256"
+    rm -rf "$DEPS/gekkonet" "$DEPS/GekkoNet-$GEKKONET_COMMIT"
+    tar -xzf "$DL/gekkonet-$GEKKONET_COMMIT.tar.gz" -C "$DEPS"
+    # GekkoLib only, without its asio copy (the launcher brings its own UDP socket)
+    mkdir -p "$DEPS/gekkonet/thirdparty"
+    G="$DEPS/GekkoNet-$GEKKONET_COMMIT"
+    mv "$G/GekkoLib/include" "$G/GekkoLib/src" "$DEPS/gekkonet/"
+    mv "$G/GekkoLib/thirdparty/zpp" "$DEPS/gekkonet/thirdparty/"
+    cp "$G/LICENSE" "$DEPS/gekkonet/LICENSE"
+    rm -rf "$G"
+fi
+
+if [ ! -f "$DEPS/libjuice/include/juice/juice.h" ]; then
+    get "https://github.com/paullouisageneau/libjuice/archive/$LIBJUICE_COMMIT.tar.gz" "libjuice-$LIBJUICE_COMMIT.tar.gz" "$LIBJUICE_SHA256"
+    rm -rf "$DEPS/libjuice" "$DEPS/libjuice-$LIBJUICE_COMMIT"
+    tar -xzf "$DL/libjuice-$LIBJUICE_COMMIT.tar.gz" -C "$DEPS"
+    mkdir -p "$DEPS/libjuice"
+    J="$DEPS/libjuice-$LIBJUICE_COMMIT"
+    mv "$J/include" "$J/src" "$J/LICENSE" "$DEPS/libjuice/"
+    rm -rf "$J"
 fi
 
 if [ ! -f "$DEPS/fonts/PressStart2P-Regular.ttf" ]; then

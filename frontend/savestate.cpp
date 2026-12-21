@@ -21,6 +21,7 @@ namespace {
 
 struct Region { uint8_t *p; size_t n; };
 std::vector<Region> regions;
+std::vector<std::pair<size_t, std::string>> names;   /* offset in a state -> variable (tests) */
 size_t region_bytes = 0;
 uint64_t layout = 0;
 
@@ -145,7 +146,9 @@ bool state_attach(void *lib, const std::string &lib_path, std::string &error)
     if (objs.empty()) { error = "the game library has no symbol table"; return false; }
     std::sort(objs.begin(), objs.end(), [](const Obj &a, const Obj &b) { return a.at < b.at; });
     uint64_t h = 1469598103934665603ull;
+    names.clear();
     for (auto &o : objs) {
+        names.push_back({ region_bytes, o.name });
         h = fnv(h, o.name.data(), o.name.size());
         h = fnv(h, &o.size, sizeof o.size);
         uint8_t *p = (uint8_t *)(uintptr_t)o.at;
@@ -159,6 +162,28 @@ bool state_attach(void *lib, const std::string &lib_path, std::string &error)
 }
 
 size_t state_bytes() { return region_bytes; }
+
+void state_normalize()
+{
+    static std::vector<uint8_t> fm;
+    fm_blob(fm);
+    fm_restore(fm.data(), fm.size());
+}
+
+void state_names(FILE *f)
+{
+    for (auto &e : names) fprintf(f, "%zu %s\n", e.first, e.second.c_str());
+    fprintf(f, "%zu fm\n", region_bytes);
+}
+
+std::string state_name_at(size_t offset)
+{
+    if (offset >= region_bytes) return "fm";
+    std::string n = "?";
+    size_t at = 0;
+    for (auto &e : names) if (e.first <= offset) { n = e.second; at = e.first; }
+    return n + "+" + std::to_string(offset - at);
+}
 
 void state_keep(std::vector<uint8_t> &raw)
 {

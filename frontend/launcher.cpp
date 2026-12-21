@@ -23,6 +23,7 @@
 #include "fullscreen.h"
 #include "gamelib.h"
 #include "neoui.h"
+#include "netplay.h"
 #include "platform.h"
 #include "romset.h"
 #include "savestate.h"
@@ -1452,7 +1453,154 @@ void settings_page()
     });
 }
 
+/* ---------- updates: tools/update_launcher.py checks GitHub and installs a release in place ---------- */
+/* As in Neo Geo Launcher: only the AppImage and the portable Windows package can update themselves. The helper
+ * runs detached; "prepare" downloads and checks the package, starts the installer and prints STAGED, then the
+ * launcher quits; the installer waits for this process to end, replaces the files and starts the new version. */
+int online_phase();
+plat_proc *update_job = nullptr;
+bool update_installing = false;
+bool auto_install_pending = false;
+std::string update_version, update_status;
+
+/* the user's launcher: an AppImage runs the binary from a temporary mount, the outer file is what gets replaced */
+std::string launcher_file()
+{
+#ifndef _WIN32
+    if (const char *image = getenv("APPIMAGE"); image && *image == '/') return image;
+#endif
+    return plat_exe_path();
+}
+
+std::string update_helper()
+{
+#ifdef _WIN32
+    return exe_dir() + "/tools/update_launcher.py";
+#else
+    if (!getenv("APPIMAGE")) return "";
+    return exe_dir() + "/../share/nbbm-launcher/tools/update_launcher.py";
+#endif
+}
+
+std::string update_result_path() { return cache_dir() + "/update-result.txt"; }
+std::string update_request_path() { return cache_dir() + "/update-" + std::to_string(getpid()) + ".log"; }
+
+bool updater_available()
+{
+    const std::string helper = update_helper();
+    return !helper.empty() && file_exists(helper);
+}
+
+/* installing quits the launcher: not while a game runs, the game is prepared or an online session is open */
+bool update_busy() { return mode == GAME || game_build_state() == BUILD_RUNNING || online_phase() != 0; }
+
+std::string read_update_line(const std::string &path)
+{
+    FILE *f = plat_fopen(path.c_str(), "rb");
+    if (!f) return "";
+    char line[1024] = {};
+    if (fgets(line, sizeof line, f)) line[strcspn(line, "\r\n")] = 0;
+    fclose(f);
+    return line;
+}
+
+std::string upper_text(std::string s)
+{
+    for (char &c : s) c = (char)toupper((unsigned char)c);
+    return s;
+}
+
+void start_update(bool install, bool automatic = false)
+{
+    if (update_job || !updater_available()) return;
+    if (install && update_busy()) {
+        if (!automatic) update_status = "LEAVE THE GAME AND WAIT FOR PREPARING TO FINISH";
+        return;
+    }
+    auto_install_pending = false;
+#ifdef _WIN32
+    std::string python = exe_dir() + "/python/python.exe";
+#else
+    std::string python = "python3";
+#endif
+    std::string helper = update_helper(), file = launcher_file(), log = update_request_path();
+    std::string pid = std::to_string(getpid()), result = update_result_path();
+    std::vector<const char *> args{python.c_str(), "-I", helper.c_str(), install ? "prepare" : "check",
+                                   file.c_str(), NBBM_VERSION};
+    if (install) args.insert(args.end(), {update_version.c_str(), pid.c_str(), result.c_str()});
+    args.push_back(nullptr);
+    make_dirs(cache_dir());
+    update_job = plat_spawn(args.data(), log.c_str(), PLAT_DETACH | PLAT_NO_WINDOW);
+    update_installing = install && update_job;
+    if (!install) update_version.clear();
+    update_status = !update_job ? "COULD NOT START THE UPDATER" : install ? "DOWNLOADING UPDATE" : "CHECKING FOR UPDATES";
+}
+
+void poll_update()
+{
+    int code;
+    if (!update_job || !plat_poll(update_job, &code)) return;
+    plat_free(update_job);
+    update_job = nullptr;
+    update_installing = false;
+    std::string output = read_update_line(update_request_path());
+    remove(update_request_path().c_str());
+    if (!code && output == "STAGED") {
+        quit = true;
+    } else if (!code && output == "CURRENT") {
+        update_status = "YOU HAVE THE LATEST RELEASE";
+    } else if (!code && output.rfind("AVAILABLE ", 0) == 0) {
+        update_version = output.substr(10);
+        update_status = "UPDATE AVAILABLE";
+        auto_install_pending = true;
+    } else if (output.rfind("ERROR ", 0) == 0) {
+        update_status = upper_text(output.substr(6));
+    } else {
+        update_status = "UPDATE FAILED";
+    }
+}
+
+void updates_page()
+{
+    if (update_status.empty()) {
+        std::string result = read_update_line(update_result_path());
+        if (result.rfind("INSTALLED ", 0) == 0) update_status = "INSTALLED VERSION " + result.substr(10);
+        if (result.rfind("ERROR ", 0) == 0) update_status = upper_text(result.substr(6));
+    }
+    menu.push("UPDATES", []() {
+        std::vector<Row> rows{neoui::info("CURRENT VERSION", NBBM_VERSION)};
+        if (!updater_available()) {
+            rows.push_back(neoui::header("USE THE APPIMAGE OR THE WINDOWS PACKAGE TO UPDATE"));
+            return rows;
+        }
+        rows.push_back(neoui::choice("AUTO-CHECK FOR UPDATES", { "OFF", "ON" },
+                                     []() { return cfg.auto_check_updates ? 1 : 0; }, [](int v) {
+            cfg.auto_check_updates = v != 0;
+            dirty = true;
+            if (v) start_update(false);
+        }, "check GitHub once when the launcher starts"));
+        if (cfg.auto_check_updates) {
+            rows.push_back(neoui::choice("AUTO-INSTALL UPDATES", { "OFF", "ON" },
+                                         []() { return cfg.auto_install_updates ? 1 : 0; }, [](int v) {
+                cfg.auto_install_updates = v != 0;
+                dirty = true;
+                if (v && !update_version.empty()) auto_install_pending = true;
+            }, "install and restart when no game runs"));
+        }
+        rows.push_back(neoui::action("CHECK FOR UPDATES", []() { start_update(false); },
+                                     "checks GitHub for a newer stable release", !update_job));
+        if (!update_version.empty()) {
+            rows.push_back(neoui::info("AVAILABLE VERSION", update_version));
+            rows.push_back(neoui::action("INSTALL AND RESTART", []() { start_update(true); },
+                                         "downloads and installs the release in place", !update_job));
+        }
+        if (!update_status.empty()) rows.push_back(neoui::header(update_status));
+        return rows;
+    });
+}
+
 void refresh_slots();
+void online_page();
 
 void home_page()
 {
@@ -1470,14 +1618,23 @@ void home_page()
                                      latest_slot ? "load the newest save state (slot " + std::to_string(latest_slot) + ")"
                                                  : "no save state yet", core_ready && latest_slot > 0));
         rows.push_back(neoui::page_row("PRACTICE", []() { practice_page(); }, "start at a chosen stage", core_ready));
+        rows.push_back(neoui::page_row("PLAY ONLINE", []() { online_page(); }, "play with others over the network (experimental)", core_ready));
         rows.push_back(neoui::page_row("SETTINGS", []() { settings_page(); }, "ROM folder, display, volume, controls, game"));
+        rows.push_back(neoui::page_row("UPDATES", []() { updates_page(); }, "check for and install a new release"));
         rows.push_back(neoui::action("QUIT", []() { quit = true; }));
         return rows;
-    }, nullptr, "", []() { return std::string(core_ready ? "" : game_build_state() == BUILD_RUNNING ? "PREPARING" : "NOT READY"); });
+    }, nullptr, "", []() {
+        std::string s = core_ready ? "" : game_build_state() == BUILD_RUNNING ? "PREPARING" : "NOT READY";
+        if (!update_version.empty()) s += std::string(s.empty() ? "" : "  ") + "UPDATE " + update_version;
+        return s;
+    });
 }
 
 /* ---------- in-game menu -------------------------------------------------------------- */
 bool screenshot_pending = false;
+int online_phase();
+std::string online_status();
+void online_leave();
 
 void refresh_slots()
 {
@@ -1545,6 +1702,20 @@ void game_menu_page()
     menu.on_close = []() { close_menu(); };
     menu.push("MENU", []() {
         std::vector<Row> rows;
+        if (online_phase()) {   /* the game goes on for the others: no pause, no states */
+            rows.push_back(neoui::action("RESUME", []() { close_menu(); }));
+            Row info = neoui::info("ONLINE", "");
+            info.value = []() { return online_phase() == 2 ? online_status() : std::string("CONNECTING"); };
+            rows.push_back(info);
+            rows.push_back(neoui::page_row("DISPLAY", []() { display_page(); }, "shader, picture, frame rate, text size"));
+            rows.push_back(neoui::number("VOLUME", []() { return std::to_string(cfg.volume) + "%"; },
+                                         [](int d) { cfg.volume = std::clamp(cfg.volume + d * 5, 0, 100); dirty = true; }));
+            rows.push_back(neoui::page_row("CONTROLS", []() { controls_page(); }, "your player uses the player 1 bindings"));
+            rows.push_back(neoui::action("SCREENSHOT", []() { screenshot_pending = true; close_menu(); }, "the game picture as PNG (F12)"));
+            rows.push_back(neoui::action("LEAVE ONLINE GAME", []() { online_leave(); }, "back to the start menu"));
+            rows.push_back(neoui::action("QUIT", []() { quit = true; }, "close the game and the launcher"));
+            return rows;
+        }
         rows.push_back(neoui::action("RESUME", []() { close_menu(); }));
         auto slot = []() { return "SLOT " + std::to_string(cfg.state_slot); };
         auto step = [](int d) { cfg.state_slot = (cfg.state_slot - 1 + d + STATE_SLOTS) % STATE_SLOTS + 1; dirty = true; };
@@ -1644,6 +1815,8 @@ bool start_core()
     return game_build_state() != BUILD_FAILED;
 }
 
+uint32_t hash32(const std::vector<uint8_t> &v);
+extern uint32_t game_id;
 /* called every frame: once the library is built, open it and boot the game */
 void poll_core()
 {
@@ -1657,6 +1830,7 @@ void poll_core()
     if (b != BUILD_DONE) return;
     std::string error;
     std::vector<uint8_t> code = game_code();
+    game_id = hash32(code);
     if (!game_open(game, error)) { rom_error = error; return; }
     if (game.open(code.data(), (unsigned)code.size(), "build/gfx", cfg.players == 4)) {
         rom_error = "unsupported main program";
@@ -1669,6 +1843,7 @@ void poll_core()
     scores_saved = load_scores();
     game.set_scores(cfg.save_scores && scores_saved.size() == 80 ? scores_saved.data() : nullptr);
     state_keep(boot_state);
+    if (const char *n = getenv("NBBM_STATENAMES")) if (FILE *f = fopen(n, "w")) { state_names(f); fclose(f); }
     refresh_slots();
     running_players = cfg.players;
     core_ready = true;
@@ -1683,12 +1858,60 @@ std::string core_status()
     return "CHOOSE THE ROM FOLDER IN SETTINGS";
 }
 
+/* one player's input from the bindings of player b (keyboard and that player's gamepad) */
+np_input read_player(int b, SDL_GameController *pad, const Uint8 *keys)
+{
+    /* with Back held, a button of a Back+button launcher key goes to the launcher, not the game */
+    bool back = pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK);
+    auto held = [&](int i) {
+        int k = cfg.input.key[b][i], pb = cfg.input.pad[b][i];
+        if (k > 0 && k < SDL_NUM_SCANCODES && keys[k]) return true;
+        if (!pad || pb == PAD_NONE) return false;
+        if (back && pb != SDL_CONTROLLER_BUTTON_BACK && hotkey_of_pad(pb | PAD_WITH_BACK) >= 0) return false;
+        return pad_button_down(pad, pb);
+    };
+    int ax = pad ? SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX) : 0;
+    int ay = pad ? SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY) : 0;
+    np_input in{};
+    if (held(IN_RIGHT) || ax > 16000) in.joy |= 1;
+    if (held(IN_LEFT) || ax < -16000) in.joy |= 2;
+    if (held(IN_DOWN) || ay > 16000) in.joy |= 4;
+    if (held(IN_UP) || ay < -16000) in.joy |= 8;
+    if (held(IN_JUMP)) in.joy |= 64;
+    if (held(IN_ATTACK)) in.joy |= 128;
+    if (held(IN_BOTH)) in.joy |= 192;
+    if (held(IN_START)) in.buttons |= NP_START;
+    if (held(IN_COIN)) in.buttons |= NP_COIN;
+    return in;
+}
+
+/* the idle ports: nothing pressed */
+void clear_ports(uint8_t *ports)
+{
+    ports[0] = ports[1] = ports[6] = ports[7] = 0xff;
+    ports[2] |= 15;
+}
+
+/* player p's input into its port bits (active low) */
+void put_player(uint8_t *ports, int p, const np_input &in)
+{
+    unsigned bits = in.joy;
+    unsigned start = in.buttons & NP_START ? 1 : 0, coin = in.buttons & NP_COIN ? 1 : 0;
+    /* as controls.h: players 1 and 2 have start and coin on port 2; players 3 and 4 start in their own port,
+       and the common chute setting samples only the first two coin lines */
+    if (p < 2) ports[2] &= (uint8_t)~((start | coin << 2) << p);
+    else {
+        bits |= start << 4;
+        if (coin) ports[2] &= (uint8_t)~(1u << p);
+    }
+    ports[p < 2 ? p : p + 4] = (uint8_t)~bits;
+}
+
 /* the board's input ports (active low) from the bindings; idle when the players have no control */
 void poll_inputs(bool active)
 {
     uint8_t *ports = game.inputs();
-    ports[0] = ports[1] = ports[6] = ports[7] = 0xff;
-    ports[2] |= 15;
+    clear_ports(ports);
     if (coin_frames > 0) { coin_frames--; ports[2] &= (uint8_t)~4; }
     if (const char *press = getenv("NBBM_PRESS")) {
         /* test: frame:port:mask[,...] holds those active-low bits for 6 frames */
@@ -1703,37 +1926,8 @@ void poll_inputs(bool active)
     }
     if (!active) return;
     const Uint8 *keys = SDL_GetKeyboardState(nullptr);
-    for (int p = 0; p < running_players; p++) {
-        SDL_GameController *pad = p < (int)pads.size() ? pads[(size_t)p] : nullptr;
-        /* with Back held, a button of a Back+button launcher key goes to the launcher, not the game */
-        bool back = pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK);
-        auto held = [&](int i) {
-            int k = cfg.input.key[p][i], b = cfg.input.pad[p][i];
-            if (k > 0 && k < SDL_NUM_SCANCODES && keys[k]) return true;
-            if (!pad || b == PAD_NONE) return false;
-            if (back && b != SDL_CONTROLLER_BUTTON_BACK && hotkey_of_pad(b | PAD_WITH_BACK) >= 0) return false;
-            return pad_button_down(pad, b);
-        };
-        int ax = pad ? SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX) : 0;
-        int ay = pad ? SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY) : 0;
-        unsigned bits = 0;
-        if (held(IN_RIGHT) || ax > 16000) bits |= 1;
-        if (held(IN_LEFT) || ax < -16000) bits |= 2;
-        if (held(IN_DOWN) || ay > 16000) bits |= 4;
-        if (held(IN_UP) || ay < -16000) bits |= 8;
-        if (held(IN_JUMP)) bits |= 64;
-        if (held(IN_ATTACK)) bits |= 128;
-        if (held(IN_BOTH)) bits |= 192;
-        int start = held(IN_START), coin = held(IN_COIN);
-        /* as controls.h: players 1 and 2 have start and coin on port 2; players 3 and 4 start in their own port,
-           and the common chute setting samples only the first two coin lines */
-        if (p < 2) ports[2] &= (uint8_t)~((start | coin << 2) << p);
-        else {
-            bits |= (unsigned)start << 4;
-            if (coin) ports[2] &= (uint8_t)~(1u << p);
-        }
-        ports[p < 2 ? p : p + 4] = (uint8_t)~bits;
-    }
+    for (int p = 0; p < running_players; p++)
+        put_player(ports, p, read_player(p, p < (int)pads.size() ? pads[(size_t)p] : nullptr, keys));
 }
 
 void open_audio()
@@ -1748,6 +1942,7 @@ void open_audio()
 }
 
 /* one emulated frame of sound at the pace the frames are shown; muted in the start menu */
+void play_block(std::vector<int16_t> &block, unsigned n, bool muted);
 void queue_audio(double fps, bool muted, bool drop = false)
 {
     static double owed = 0;
@@ -1757,7 +1952,13 @@ void queue_audio(double fps, bool muted, bool drop = false)
     static std::vector<int16_t> block;
     block.resize((size_t)n * 2);
     game.audio(block.data(), n);
-    if (!audio || drop) return;
+    if (!drop) play_block(block, n, muted);
+}
+
+/* a block of n stereo frames to the audio device, at the volume */
+void play_block(std::vector<int16_t> &block, unsigned n, bool muted)
+{
+    if (!audio) return;
     int vol = muted ? 0 : cfg.volume;
     for (auto &s : block) s = (int16_t)(s * vol / 100);
     Uint32 queued = SDL_GetQueuedAudioSize(audio);
@@ -1824,6 +2025,7 @@ void do_state_action()
     int a = state_action;
     state_action = 0;
     if (!a || !core_ready) return;
+    if (online_phase()) { say("NOT IN ONLINE PLAY"); return; }
     std::string err, slot = "SLOT " + std::to_string(cfg.state_slot);
     if (a == 3) {
         if (state_save(cfg.state_slot, picture, err)) {
@@ -1844,6 +2046,433 @@ void do_state_action()
     else if (menu_open) close_menu();
     say("LOADED " + slot);
 }
+
+/* ---------- online play (netplay.h) --------------------------------------------------------------------------
+ * The lobby (by address, up to four players) or the exchange of codes (two players) runs in the menu; when every
+ * player is there each side starts a session with the addresses. After the handshake every side boots the game
+ * alike: power-on state, the host's DIP switches, the default high score table. Each frame the session runs the
+ * frames through the hooks below; the sound gets a fixed number of samples per frame (it drives the sound CPU),
+ * so every side computes the same machine. Save states, rewind, run-ahead, fast forward and practice are off. */
+struct Online {
+    bool lobby = false;      /* lobby or code exchange open */
+    bool code = false;       /* connecting by codes */
+    bool answered = false;   /* host by code: the answer is in */
+    bool host = true;
+    np_lobby st{};
+    size_t depth = 0;        /* menu depth below the waiting page */
+    std::string edit;        /* host address while typing */
+    int phase = 0;           /* session: 0 none, 1 handshake, 2 playing */
+    std::vector<uint8_t> kept[NP_KEPT];
+    long kept_frame[NP_KEPT] = {};
+    long shown = 0;          /* frames shown in this session */
+    FILE *hashlog = nullptr; /* test: NBBM_HASHLOG */
+} net;
+uint32_t game_id = 0;        /* the main program's hash: every side must run the same */
+
+uint32_t hash32(const std::vector<uint8_t> &v)
+{
+    uint32_t h = 2166136261u;
+    for (uint8_t x : v) h = (h ^ x) * 16777619u;
+    return h;
+}
+
+int kept_slot(long f) { return (int)(((f % NP_KEPT) + NP_KEPT) % NP_KEPT); }
+
+/* the game's work RAM (e000:0000, 64 KiB): the same on every side and every platform (the states themselves
+   differ in layout between the Linux and the Windows game library) */
+uint32_t ram_hash()
+{
+    uint32_t h = 2166136261u;
+    for (unsigned a = 0xe0000; a < 0xf0000; a += 2) {
+        unsigned w = game.peek(a);
+        h = (h ^ (w & 0xff)) * 16777619u;
+        h = (h ^ (w >> 8)) * 16777619u;
+    }
+    return h;
+}
+
+bool net_save(long frame, uint32_t *hash)
+{
+    int k = kept_slot(frame);
+    state_keep(net.kept[k]);
+    net.kept_frame[k] = frame;
+    *hash = ram_hash();
+    return true;
+}
+
+bool net_load(long frame)
+{
+    int k = kept_slot(frame);
+    return net.kept_frame[k] == frame && state_put_back(net.kept[k]);
+}
+
+/* sound samples of frame f at the board's frame rate: the same on every side */
+unsigned net_samples(long f)
+{
+    return (unsigned)(std::floor(48000.0 * (double)(f + 1) / CORE_FRAME_HZ) - std::floor(48000.0 * (double)f / CORE_FRAME_HZ));
+}
+
+bool net_advance(const np_input *in, int players, long frame, bool rerun)
+{
+    uint8_t *ports = game.inputs();
+    clear_ports(ports);
+    for (int p = 0; p < players; p++) put_player(ports, p, in[p]);
+    state_normalize();
+    int rc = game.frame();
+    if (rc) {
+        unsigned cs, ip;
+        game.pc(&cs, &ip);
+        fprintf(stderr, "GAME STOPPED AT %04X:%04X (STATUS %d)\n", cs, ip, rc);
+        core_stopped = true;
+        return false;
+    }
+    static std::vector<int16_t> block;
+    unsigned n = net_samples(frame);
+    block.resize((size_t)n * 2);
+    game.audio(block.data(), n);
+    if (!rerun) play_block(block, n, false);
+    if (net.hashlog) {   /* the last line of a frame is the real one */
+        static std::vector<uint8_t> raw;
+        state_keep(raw);
+        fprintf(net.hashlog, "%ld %08x %08x\n", frame, ram_hash(), hash32(raw));
+        static const char *dump = getenv("NBBM_STATEDUMP");   /* test: from-to:folder, the state after each frame */
+        if (dump && frame >= atol(dump) && frame <= atol(strchr(dump, '-') + 1)) {
+            std::string path = std::string(strchr(dump, ':') + 1) + "/" + std::to_string(frame) + ".bin";
+            if (FILE *f = fopen(path.c_str(), "wb")) { fwrite(raw.data(), 1, raw.size(), f); fclose(f); }
+        }
+    }
+    return true;
+}
+
+void online_end(const std::string &why)
+{
+    if (!net.phase) return;
+    np_stats s;
+    netplay_stats(&s);
+    fprintf(stderr, "online: %ld frames, %u rollbacks (avg %.1f, max %u frames), %ld frames run again, %u stalls, "
+            "ping %.1f ms, %ld desyncs%s%s\n", s.frames, s.rollbacks, s.avg_rollback, s.max_rollback, s.rerun, s.stalls,
+            s.ping_ms, s.desyncs, why.empty() ? "" : ": ", why.c_str());
+    netplay_end();
+    net.phase = 0;
+    if (net.hashlog) { fclose(net.hashlog); net.hashlog = nullptr; }
+    for (auto &k : net.kept) { k.clear(); k.shrink_to_fit(); }
+    restart_game(false);
+    if (!why.empty()) say("ONLINE: " + upper(why));
+}
+
+bool online_begin(const std::string &spec)
+{
+    np_settings mine{};
+    mine.sw1 = (uint8_t)dip_sw1(cfg);
+    mine.sw2 = (uint8_t)dip_sw2(cfg);
+    np_hooks h{ net_save, net_load, net_advance };
+    if (!netplay_begin(spec.c_str(), game_id, cfg.net_delay, &mine, &h)) {
+        say("ONLINE: " + upper(netplay_error()));
+        menu.say("ONLINE: " + upper(netplay_error()), 8000);
+        return false;
+    }
+    net.phase = 1;
+    net.shown = 0;
+    if (const char *f = getenv("NBBM_HASHLOG")) net.hashlog = fopen(f, "w");
+    mode = GAME;
+    menu_open = false;
+    menu.clear();
+    say("ONLINE: CONNECTING");
+    return true;
+}
+
+/* every side agreed: boot the game alike on every side */
+void online_connected()
+{
+    np_settings hs;
+    netplay_host_settings(&hs);
+    keep_scores();
+    state_put_back(boot_state);
+    running_sw1 = hs.sw1;
+    running_sw2 = hs.sw2;
+    running_players = hs.sw2 & 2 ? 2 : 4;
+    game.set_dips(running_sw1, running_sw2);
+    game.set_scores(nullptr);
+    game.set_stage(-1);
+    scores_tainted = true;
+    rewind_reset();
+    core_stopped = false;
+    ready_wait = -1;
+    coin_frames = 0;
+    for (long &f : net.kept_frame) f = -1000;
+    if (audio) SDL_ClearQueuedAudio(audio);
+    memset(picture, 0, sizeof picture);
+    net.phase = 2;
+    say("ONLINE: YOU ARE PLAYER " + std::to_string(netplay_local_player() + 1) + " OF " + std::to_string(netplay_players()));
+}
+
+/* the line for the in-game menu */
+std::string online_info()
+{
+    np_stats s;
+    netplay_stats(&s);
+    char b[96];
+    snprintf(b, sizeof b, "PLAYER %d OF %d, PING %.0f MS", netplay_local_player() + 1, netplay_players(), s.ping_ms);
+    return b;
+}
+
+/* test: NBBM_NETPLAY_INPUT=1 plays this side's player by itself: a coin and start, then changing moves */
+np_input test_input(long f)
+{
+    np_input in{};
+    int p = netplay_local_player();
+    if (f >= 1500 + p * 20 && f < 1506 + p * 20) in.buttons |= NP_COIN;
+    if (f >= 1700 + p * 20 && f < 1706 + p * 20) in.buttons |= NP_START;
+    if (f > 1900) {
+        uint32_t r = (uint32_t)(f / 9) * 2654435761u ^ (uint32_t)p * 40503u;
+        r ^= r >> 13;
+        static const uint8_t moves[] = { 1, 2, 4, 8, 5, 9, 6, 10, 0, 128, 64, 129, 130 };
+        in.joy = moves[r % sizeof moves];
+    }
+    return in;
+}
+
+/* every loop pass while the lobby is open */
+void online_poll()
+{
+    if (!net.lobby) return;
+    bool had_code = net.code && netplay_code_local();
+    if (net.code) netplay_code_poll(&net.st); else netplay_lobby_poll(&net.st);
+    if (const char *dir = getenv("NBBM_CODE_DIR")) {   /* test: this side's code to a file, the other's from one */
+        static bool put, got;
+        std::string mine = std::string(dir) + (net.host ? "/host.code" : "/answer.code");
+        std::string theirs = std::string(dir) + "/answer.code";
+        if (!put && netplay_code_local()) {
+            if (FILE *f = fopen(mine.c_str(), "w")) { fputs(netplay_code_local(), f); fclose(f); put = true; }
+        }
+        if (net.host && !got)
+            if (FILE *f = fopen(theirs.c_str(), "r")) {
+                char b[4000];
+                size_t n = fread(b, 1, sizeof b - 1, f);
+                b[n] = 0;
+                fclose(f);
+                if (n) { got = true; netplay_code_answer(b); net.answered = true; }
+            }
+    }
+    if (net.code && !had_code && netplay_code_local() && net.st.state == 0) {   /* the code is ready: copy it */
+        SDL_SetClipboardText(netplay_code_local());
+        menu.say(net.host ? "CODE COPIED. SEND IT TO THE OTHER PLAYER" : "ANSWER CODE COPIED. SEND IT TO THE HOST", 8000);
+        return;
+    }
+    if (net.st.state == 0) return;
+    net.lobby = false;
+    if (net.code) netplay_code_close(); else netplay_lobby_close(false);
+    pop_to(net.depth);
+    if (net.st.state < 0) {
+        menu.say("ONLINE: " + upper(netplay_error()), 8000);
+        if (getenv("NBBM_NETCODE")) { fprintf(stderr, "online: %s\n", netplay_error()); quit = true; }
+        return;
+    }
+    online_begin(net.st.spec);
+}
+
+void online_cancel()
+{
+    if (!net.lobby) return;
+    if (net.code) netplay_code_close(); else netplay_lobby_close(true);
+    net.lobby = false;
+    pop_to(net.depth);
+}
+
+/* the host's address: typed on the keyboard (Enter keeps it, Esc or B leaves it), Ctrl+V pastes */
+void online_edit_address()
+{
+    net.edit = cfg.net_host;
+    menu.capture([](const SDL_Event *e) {
+        if (e->type == SDL_CONTROLLERBUTTONDOWN) return e->cbutton.button == SDL_CONTROLLER_BUTTON_B;
+        if (e->type != SDL_KEYDOWN) return false;
+        SDL_Keycode k = e->key.keysym.sym;
+        bool shift = e->key.keysym.mod & KMOD_SHIFT, ctrl = e->key.keysym.mod & KMOD_CTRL;
+        if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { cfg.net_host = trim(net.edit); save_all(); return true; }
+        if (k == SDLK_ESCAPE) return true;
+        if (k == SDLK_BACKSPACE) { if (!net.edit.empty()) net.edit.pop_back(); return false; }
+        if (k == SDLK_v && ctrl) {
+            if (char *c = SDL_GetClipboardText()) { net.edit += trim(c); SDL_free(c); }
+            return false;
+        }
+        char c = 0;
+        if (k == SDLK_COLON || (shift && (k == SDLK_PERIOD || k == SDLK_SEMICOLON))) c = ':';
+        else if (k == SDLK_PERIOD || k == SDLK_KP_PERIOD) c = '.';
+        else if (k >= SDLK_0 && k <= SDLK_9 && !shift) c = (char)k;
+        else if (k >= SDLK_KP_1 && k <= SDLK_KP_9) c = (char)('1' + (k - SDLK_KP_1));
+        else if (k == SDLK_KP_0) c = '0';
+        else if (k >= SDLK_a && k <= SDLK_z) c = (char)k;
+        else if (k == SDLK_MINUS && !shift) c = '-';
+        if (c && net.edit.size() < 100) net.edit += c;
+        return false;
+    }, 120000);
+}
+
+std::string clipboard_text()
+{
+    std::string s;
+    if (char *c = SDL_GetClipboardText()) { s = trim(c); SDL_free(c); }
+    return s;
+}
+
+int online_players() { return net.host && !cfg.net_code ? cfg.net_players : 2; }
+
+void online_start()
+{
+    if (!core_ready) { menu.say("THE GAME IS NOT READY YET"); return; }
+    if (net.host && online_players() > 2 && cfg.players != 4) {
+        menu.say("3 OR 4 PLAYERS: SET THE CABINET TO 4 PLAYERS (GAME SETTINGS)", 8000);
+        return;
+    }
+    bool ok = net.host ? netplay_lobby_host(cfg.net_port, online_players(), game_id)
+                       : !cfg.net_host.empty() && netplay_lobby_join(cfg.net_host.c_str(), cfg.net_port, game_id);
+    if (!ok) {
+        menu.say(cfg.net_host.empty() && !net.host ? "ENTER THE HOST'S ADDRESS FIRST" : "ONLINE: " + upper(netplay_error()), 8000);
+        return;
+    }
+    net.lobby = true;
+    net.code = false;
+    net.st = np_lobby{};
+    net.st.player = net.host ? 0 : -1;
+    net.depth = menu.pages.size();
+    menu.push(net.host ? "HOSTING" : "JOINING", []() {
+        std::vector<Row> rows;
+        Row pl = neoui::info("PLAYERS", "");
+        pl.value = []() {
+            return net.st.players ? std::to_string(net.st.joined) + " OF " + std::to_string(net.st.players) : std::string("...");
+        };
+        rows.push_back(pl);
+        Row you = neoui::info("YOU ARE", "");
+        you.value = []() { return net.st.player < 0 ? std::string("...") : "PLAYER " + std::to_string(net.st.player + 1); };
+        rows.push_back(you);
+        if (net.host) {
+            char ip[64] = "";
+            std::string addr = netplay_local_ip(ip, sizeof ip) ? std::string(ip) : std::string("THIS COMPUTER");
+            if (cfg.net_port != 7000) addr += ":" + std::to_string(cfg.net_port);
+            rows.push_back(neoui::info("YOUR ADDRESS", addr));
+            rows.push_back(neoui::info("", "IN THE INTERNET: YOUR PUBLIC ADDRESS"));
+            rows.push_back(neoui::info("", "AND UDP PORT " + std::to_string(cfg.net_port) + " FORWARDED"));
+        } else rows.push_back(neoui::info("HOST", upper(cfg.net_host)));
+        rows.push_back(neoui::action("CANCEL", []() { online_cancel(); }));
+        return rows;
+    }, [](int key, int) {
+        if (key == neoui::K_BACK) { online_cancel(); return true; }
+        return false;
+    }, "A:OK  B:CANCEL");
+}
+
+/* by codes: the host's code first (copied when ready), the answer back; a joiner starts from the host's code */
+void online_code_start()
+{
+    if (!core_ready) { menu.say("THE GAME IS NOT READY YET"); return; }
+    bool ok;
+    if (net.host) ok = netplay_code_host(cfg.net_port, game_id, cfg.net_stun.c_str());
+    else {
+        std::string c = clipboard_text();
+        if (const char *dir = getenv("NBBM_CODE_DIR")) {   /* test: the host's code from its file */
+            if (FILE *f = fopen((std::string(dir) + "/host.code").c_str(), "r")) {
+                char b[4000];
+                size_t n = fread(b, 1, sizeof b - 1, f);
+                b[n] = 0;
+                fclose(f);
+                c = trim(b);
+            }
+        }
+        if (c.rfind(NP_CODE_PREFIX, 0) != 0) { menu.say("COPY THE HOST'S CODE FIRST, THEN JOIN", 8000); return; }
+        ok = netplay_code_join(cfg.net_port, game_id, cfg.net_stun.c_str(), c.c_str());
+    }
+    if (!ok) { menu.say("ONLINE: " + upper(netplay_error()), 8000); return; }
+    net.lobby = true;
+    net.code = true;
+    net.answered = false;
+    net.st = np_lobby{};
+    net.depth = menu.pages.size();
+    menu.push(net.host ? "HOSTING BY CODE" : "JOINING BY CODE", []() {
+        std::vector<Row> rows;
+        Row st = neoui::info("STATUS", "");
+        st.value = []() -> std::string {
+            if (!netplay_code_local()) return "LOOKING FOR ADDRESSES";
+            if (net.st.joined > 1) return "CONNECTING";
+            if (net.host && !net.answered) return "WAITING FOR THE ANSWER CODE";
+            return "CONNECTING";
+        };
+        rows.push_back(st);
+        rows.push_back(neoui::action(net.host ? "COPY YOUR CODE" : "COPY YOUR ANSWER CODE", []() {
+            if (!netplay_code_local()) { menu.say("NOT READY YET"); return; }
+            SDL_SetClipboardText(netplay_code_local());
+            menu.say("COPIED");
+        }, net.host ? "send it to the other player (chat, mail)" : "send it back to the host"));
+        if (net.host)
+            rows.push_back(neoui::action("PASTE ANSWER CODE", []() {
+                std::string c = clipboard_text();
+                if (c.rfind(NP_CODE_PREFIX, 0) != 0 || (netplay_code_local() && c == netplay_code_local())) {
+                    menu.say("COPY THE OTHER PLAYER'S ANSWER CODE FIRST", 8000);
+                    return;
+                }
+                if (!netplay_code_answer(c.c_str())) { menu.say("ONLINE: " + upper(netplay_error()), 8000); return; }
+                net.answered = true;
+                menu.say("CONNECTING");
+            }, "take the other player's answer code from the clipboard"));
+        rows.push_back(neoui::info("", "THE GAME STARTS WHEN BOTH ARE CONNECTED"));
+        rows.push_back(neoui::action("CANCEL", []() { online_cancel(); }));
+        return rows;
+    }, [](int key, int) {
+        if (key == neoui::K_BACK) { online_cancel(); return true; }
+        return false;
+    }, "A:OK  B:CANCEL");
+}
+
+void online_page()
+{
+    menu.push("PLAY ONLINE", []() {
+        std::vector<Row> rows;
+        rows.push_back(neoui::choice("ROLE", { "HOST", "JOIN" }, []() { return net.host ? 0 : 1; },
+                                     [](int v) { net.host = v == 0; },
+                                     "host: the others join you. join: the host's address or code"));
+        rows.push_back(neoui::choice("CONNECT BY", { "ADDRESS", "CODE" }, []() { return cfg.net_code ? 1 : 0; },
+                                     [](int v) { cfg.net_code = v != 0; dirty = true; },
+                                     "address: up to 4 players, home network or forwarded port. code: 2 players over the internet"));
+        if (net.host && !cfg.net_code)
+            rows.push_back(neoui::choice("PLAYERS", { "2", "3", "4" }, []() { return cfg.net_players - 2; },
+                                         [](int v) { cfg.net_players = v + 2; dirty = true; },
+                                         "3 and 4 players need the 4-player cabinet (game settings)"));
+        if (!net.host && !cfg.net_code) {
+            Row a = neoui::action("HOST ADDRESS", []() { online_edit_address(); },
+                                  "A: type it (Enter keeps it, Ctrl+V pastes). Port 7000 unless given as :port");
+            a.value = []() {
+                if (menu.capturing()) return upper(net.edit) + "_";
+                return cfg.net_host.empty() ? std::string("NOT SET") : upper(cfg.net_host);
+            };
+            rows.push_back(a);
+            rows.push_back(neoui::action("PASTE ADDRESS", []() {
+                std::string s = clipboard_text();
+                if (!s.empty() && s.size() < 100) { cfg.net_host = s; dirty = true; menu.say("ADDRESS PASTED"); }
+                else menu.say("NO ADDRESS IN THE CLIPBOARD");
+            }, "take the host's address from the clipboard"));
+        }
+        rows.push_back(neoui::number("PORT", []() { return std::to_string(cfg.net_port); }, [](int d) {
+            cfg.net_port = std::clamp(cfg.net_port + d, 1024, 65535);
+            dirty = true;
+        }, "UDP port of this computer (7000)"));
+        rows.push_back(neoui::number("INPUT DELAY", []() { return std::to_string(cfg.net_delay) + " FRAMES"; }, [](int d) {
+            cfg.net_delay = std::clamp(cfg.net_delay + d, 0, 8);
+            dirty = true;
+        }, "more delay: fewer rollbacks on long distances (2)"));
+        if (cfg.net_code)
+            rows.push_back(neoui::action(net.host ? "HOST GAME" : "JOIN WITH COPIED CODE", []() { save_all(); online_code_start(); },
+                                         net.host ? "makes a code for the other player; you play with your game settings"
+                                                  : "copy the host's code first; you play with the host's game settings"));
+        else
+            rows.push_back(neoui::action(net.host ? "HOST GAME" : "JOIN GAME", []() { save_all(); online_start(); },
+                                         "everyone plays with the host's game settings; your gamepad and player 1 keys"));
+        return rows;
+    });
+}
+
+int online_phase() { return net.phase; }
+bool online_test() { return getenv("NBBM_NETPLAY") || getenv("NBBM_NETCODE"); }
+std::string online_status() { return online_info(); }
+void online_leave() { online_end(""); say("ONLINE GAME LEFT"); }
 
 bool rewind_held(const Uint8 *keys) { return hot_held(HK_REWIND, keys); }
 
@@ -1933,7 +2562,7 @@ void handle_event(const SDL_Event &e)
 {
     ImGui_ImplSDL2_ProcessEvent(&e);
     switch (e.type) {
-    case SDL_QUIT: quit = true; return;
+    case SDL_QUIT: if (!update_installing) quit = true; return;
     case SDL_CONTROLLERDEVICEADDED:
         if (SDL_GameController *c = SDL_GameControllerOpen(e.cdevice.which)) {
             for (auto &p : pads) if (!p) { p = c; return; }
@@ -2017,6 +2646,7 @@ int main(int argc, char **argv)
 
     play_when_ready = play;
     home_page();
+    if (cfg.auto_check_updates) start_update(false);
 
     Uint64 freq = SDL_GetPerformanceFrequency(), due = SDL_GetPerformanceCounter();
     unsigned swaps = 0;
@@ -2025,9 +2655,43 @@ int main(int argc, char **argv)
         while (SDL_PollEvent(&e)) handle_event(e);
         if (quit) break;
         poll_core();
+        online_poll();
+        poll_update();
+        if (auto_install_pending && cfg.auto_check_updates && cfg.auto_install_updates && !update_job)
+            start_update(true, true);
+        if (const char *role = getenv("NBBM_NETCODE")) {
+            /* test: host or join by code as soon as the game is ready (codes through NBBM_CODE_DIR) */
+            static bool started = false;
+            if (!started && core_ready) {
+                started = true;
+                net.host = !strcmp(role, "host");
+                if (const char *stun = getenv("NBBM_STUN")) cfg.net_stun = stun;
+                if (!net.host) {   /* wait for the host's code */
+                    std::string hc = std::string(getenv("NBBM_CODE_DIR")) + "/host.code";
+                    for (int i = 0; i < 600 && !file_exists(hc); i++) SDL_Delay(100);
+                    SDL_Delay(200);
+                }
+                online_code_start();
+                if (!net.lobby) { fprintf(stderr, "online: %s\n", netplay_error()); quit = true; break; }
+            }
+        }
+        if (const char *spec = getenv("NBBM_NETPLAY")) {
+            /* test: start a session with these addresses as soon as the game is ready */
+            static bool started = false;
+            if (!started && core_ready) { started = true; if (!online_begin(spec)) { quit = true; break; } }
+        }
+        if (net.phase == 1) {
+            int r = netplay_connect();
+            if (r > 0) online_connected();
+            else if (r < 0) {
+                std::string why = netplay_error();
+                online_end(why);
+                if (online_test()) { fprintf(stderr, "online: %s\n", why.c_str()); quit = true; break; }
+            }
+        }
         if (mode == HOME && menu.empty()) home_page();
         if (mode == HOME && dirty && !menu.capturing() && pending_preset.empty()) { store_shader(); save_all(); }
-        int rate = frame_rate_mode();
+        int rate = net.phase ? RATE_ORIGINAL : frame_rate_mode();   /* online: the board's rate on every side */
         bool vsync = set_vsync(rate == RATE_60);
         double hz = refresh_hz() > 0 ? refresh_hz() : 60.0;
         int per = vsync ? std::max(1, (int)std::lround(hz / 60.0)) : 1;   /* swaps per emulated frame */
@@ -2052,7 +2716,7 @@ int main(int argc, char **argv)
             }
         }
         poll_pad_hotkeys();
-        if (core_ready) poll_inputs(playing);
+        if (core_ready && !net.phase) poll_inputs(playing);
         do_state_action();
         if (const char *t = getenv("NBBM_PRACTICE")) {
             /* test: frame:stage starts practice as the menu does */
@@ -2064,10 +2728,27 @@ int main(int argc, char **argv)
         if (const char *t = getenv("NBBM_STATE_TEST"))
             if (core_ready && frame_count >= (size_t)atol(t)) { state_test(); quit = true; break; }
         const Uint8 *keys = SDL_GetKeyboardState(nullptr);
-        rewinding = playing && cfg.rewind && rewind_held(keys);
-        fast_forward = playing && !rewinding && hot_held(HK_FAST_FORWARD, keys);
+        rewinding = playing && !net.phase && cfg.rewind && rewind_held(keys);
+        fast_forward = playing && !net.phase && !rewinding && hot_held(HK_FAST_FORWARD, keys);
         status_line = rewinding ? "<< REWIND" : fast_forward ? ">> FAST FORWARD" : "";
-        if (run && rewinding) {
+        if (net.phase == 2) {
+            /* online: this side's player from the player 1 bindings and the first gamepad; the game goes on while
+               the menu is open */
+            np_input in{};
+            if (playing) in = read_player(0, pads.empty() ? nullptr : pads[0], keys);
+            if (getenv("NBBM_NETPLAY_INPUT")) in = test_input(net.shown);
+            int shown = netplay_frame(&in, true);
+            if (shown < 0) {
+                std::string why = netplay_error();
+                online_end(why.empty() ? "the session ended" : why);
+                if (online_test()) quit = true;
+            } else if (shown > 0) {
+                net.shown += shown;
+                game.render(picture);
+                if (const char *t = getenv("NBBM_NETPLAY_FRAMES"))
+                    if (net.shown >= atol(t)) { online_end(""); quit = true; }
+            }
+        } else if (run && rewinding) {
             /* back one frame; its picture comes from running that frame and putting the state back */
             static std::vector<uint8_t> spec;
             if (rewind_step()) {
@@ -2143,7 +2824,9 @@ int main(int argc, char **argv)
         swaps++;
         if (const char *q = getenv("NBBM_QUIT_AT")) if (frame_count >= (size_t)atol(q)) quit = true;
         if (!vsync) {
-            due += (Uint64)(freq / fps);
+            /* online: the side that runs ahead of the others waits a little longer */
+            double slow = net.phase == 2 && netplay_frames_ahead() > 0.75f ? 1.02 : 1.0;
+            due += (Uint64)(freq / fps * slow);
             Uint64 now = SDL_GetPerformanceCounter();
             if (now > due + freq / 10) due = now;   /* far behind (hang, sleep): start over */
             while ((now = SDL_GetPerformanceCounter()) < due) {

@@ -11,6 +11,7 @@
  * within a memory budget, like Neo Geo Launcher's. */
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -21,6 +22,12 @@ enum { STATE_SLOTS = 10 };
 
 bool state_attach(void *lib, const std::string &lib_path, std::string &error);
 size_t state_bytes();
+/* Puts the FM synthesizer through a save and restore. YMFM does not save a few counters (when it re-examines
+   which channels are active); online play does this before every frame on every side, so a side that put a state
+   back computes the same as one that did not. */
+void state_normalize();
+std::string state_name_at(size_t offset);
+void state_names(FILE *f);                           /* tests: "offset name" per variable */           /* tests: the variable at a state offset */
 void state_keep(std::vector<uint8_t> &raw);              /* the state in memory, for run-ahead and restart */
 bool state_put_back(const std::vector<uint8_t> &raw);
 

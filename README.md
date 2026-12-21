@@ -1,13 +1,28 @@
 # nbbm-recomp
 
-A launcher for the arcade game *Ninja Baseball Bat Man* (Irem, 1993, World version) on Linux and Windows.
+Play the arcade game *Ninja Baseball Bat Man* (Irem, 1993, World version) on Linux and Windows. The game's
+programs are statically recompiled to native code; the hardware around them is emulated (see
+[Static recompilation and emulation](#static-recompilation-and-emulation)).
 
-No game data is included. You need your own copy of the World ROM set (`nbbatman`).
+You bring your own copy of the World ROM set (`nbbatman`). No game data is included, and everything the
+launcher builds stays on your computer.
 
-> **Early status.** This is an experimental project at an early stage (version 0.1). It has seen little play
+![In-game menu](screenshots/ingame-menu-crt.png)
+
+[Download](../../releases/latest) · [Getting started](#getting-started-linux) · [Online play](#online-play)
+
+> **Early status.** This is an experimental project at an early stage (version 0.2). It has seen little play
 > by people so far. Expect rough edges: timing and sound are approximate, and settings or save state formats
 > may change between versions. Bug reports are welcome; please include the message the launcher shows and
 > the log file `translate.log` (see below).
+
+## Support
+
+If you want to support the project, you can buy me a döner:
+
+<p align="center">
+  <a href="https://www.buymeacoffee.com/vornoff"><img src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20d%C3%B6ner&amp;emoji=%F0%9F%A5%99&amp;slug=vornoff&amp;button_colour=941F29&amp;font_colour=FFF3D6&amp;font_family=Cookie&amp;outline_colour=000000&amp;coffee_colour=ffffff" alt="Buy me a döner" /></a>
+</p>
 
 ## Features
 
@@ -22,6 +37,59 @@ No game data is included. You need your own copy of the World ROM set (`nbbatman
 - Cabinet settings (DIP switches): lives, difficulty, coins or free play, bonus rounds, demo sound.
 - High scores are kept between sessions (not after loading a state, rewinding or practicing).
 - Practice: start the game at any of the seven stages.
+- Online play with rollback for up to four players, by address or, for two players, by code (experimental).
+- Updates from inside the launcher (UPDATES in the main menu), optionally checked automatically at startup.
+
+![Game settings](screenshots/game-settings.png)
+
+## Static recompilation and emulation
+
+An emulator reads each game instruction while you play and works out what it does. This launcher does that
+once, before you play: both programs of the board, the V33 main program and the encrypted V35 sound program,
+are translated to C and compiled into native code for your computer. The launcher contains no code from the
+game; the translation is made from your ROM files on the first start. No game instruction is interpreted while
+the game runs. If the game ever reaches an address without compiled code, it stops with a message instead.
+
+The hardware those programs talk to is still emulated: the video chip with its sprites and layers, the YM2151
+FM chip and the sample playback, timers and interrupts, and the inputs. These models follow the original timing,
+because the game depends on it.
+
+## Online play
+
+Online play is experimental and has not been tested widely yet. If something goes wrong, please open an issue
+and say how you connected (address or code), how many players took part and which message the launcher showed.
+
+PLAY ONLINE in the start menu plays the game with others over the network, with rollback so that the game
+reacts to your own input at once. Up to four players can join; three or four need CABINET set to 4 PLAYERS
+(GAME SETTINGS).
+
+1. One player sets ROLE to HOST and chooses HOST GAME. The page shows this computer's address.
+2. The others set ROLE to JOIN, type the host's address under HOST ADDRESS (or use PASTE ADDRESS) and choose
+   JOIN GAME. Add `:port` when the host does not use port 7000.
+3. When everyone has joined, the game starts on every computer. You play with your player 1 controls.
+
+| Setting | What it does |
+| --- | --- |
+| CONNECT BY | ADDRESS (home network or forwarded port, up to 4 players) or CODE (2 players over the internet). |
+| PLAYERS | How many players the host waits for. |
+| PORT | UDP port of this computer, 7000 by default. |
+| INPUT DELAY | Frames your input waits before it counts, 2 by default. More delay means fewer corrections. |
+
+Everyone plays with the host's cabinet settings and the same launcher version. Save states, rewind, fast
+forward, practice and high scores are off online. The in-game menu does not pause the game.
+
+Two players can also connect over the internet without changing anything in the router: set CONNECT BY to
+CODE.
+
+1. The host chooses HOST GAME. After a moment the code is copied to the clipboard; send it to the other player,
+   for example in a chat.
+2. The other player copies that code, chooses JOIN WITH COPIED CODE and sends the answer code (also copied
+   automatically) back.
+3. The host copies the answer code and chooses PASTE ANSWER CODE. The game starts on both computers.
+
+To find this computer's public address the launcher asks a STUN server (`stun.cloudflare.com`, setting
+`net_stun` in `launcher.ini`); no game data goes there. If both routers block such connections, the code does
+not connect: then the host forwards UDP port 7000 in the router and the others join by address.
 
 ## Getting started (Linux)
 
@@ -63,7 +131,7 @@ names as in the table below). To uninstall, delete the folder.
 `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME` move these folders as usual.
 
 **Portable mode:** create a folder named like the AppImage plus `.home` next to it, for example
-`NBBMLauncher-0.1.0-x86_64.AppImage.home`. Everything above is then kept inside that folder, so the launcher,
+`NBBMLauncher-0.2-x86_64.AppImage.home`. Everything above is then kept inside that folder, so the launcher,
 its settings, the prepared game and your save states can stay together, for example on a USB stick.
 
 The prepared game is made from your ROM files. You can delete it at any time; it is created again on the next
@@ -76,7 +144,7 @@ Requirements: Linux with GCC, GNU Make, Python 3 with Capstone 5, the SDL2 devel
 (cargo).
 
 `make deps` (run by the other targets when needed) downloads Dear ImGui, miniz, ymfm, MAME's `irem_cpu.cpp`,
-the Press Start 2P font and libretro's slang shaders at fixed versions, checks them against their SHA-256, and
+GekkoNet, libjuice, the Press Start 2P font and libretro's slang shaders at fixed versions, checks them against their SHA-256, and
 builds librashader from source; everything goes to `build/deps/`.
 
 - `make launcher` builds the launcher in `build/launcher/`;

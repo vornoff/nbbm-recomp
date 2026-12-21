@@ -171,6 +171,14 @@ Settings load_settings()
         else if (k == "demo_sound") s.demo_sound = v == "1";
         else if (k == "any_button_start") s.any_button_start = v == "1";
         else if (k == "save_scores") s.save_scores = v == "1";
+        else if (k == "net_port") s.net_port = to_int(v, 1024, 65535, 7000);
+        else if (k == "net_host") s.net_host = v;
+        else if (k == "net_delay") s.net_delay = to_int(v, 0, 8, 2);
+        else if (k == "net_code") s.net_code = v == "1";
+        else if (k == "net_players") s.net_players = to_int(v, 2, 4, 2);
+        else if (k == "net_stun") s.net_stun = v;
+        else if (k == "auto_check_updates") s.auto_check_updates = v == "1";
+        else if (k == "auto_install_updates") s.auto_install_updates = v == "1";
         else if (k.compare(0, 8, "hot.key.") == 0 || k.compare(0, 8, "hot.pad.") == 0) {
             /* hot.key.save=62, hot.pad.save=265 */
             for (int h = 0; h < HK_COUNT; h++)
@@ -231,6 +239,9 @@ bool save_settings(const Settings &s)
             s.shader_dir.c_str(), s.text_size, s.players, s.run_ahead, s.rewind, s.state_slot);
     fprintf(f, "lives=%d\ndifficulty=%d\nbonus_rounds=%d\ncoinage=%d\ndemo_sound=%d\nany_button_start=%d\nsave_scores=%d\n",
             s.lives, s.difficulty, s.bonus_rounds, s.coinage, s.demo_sound, s.any_button_start, s.save_scores);
+    fprintf(f, "net_port=%d\nnet_host=%s\nnet_delay=%d\nnet_code=%d\nnet_players=%d\nnet_stun=%s\n", s.net_port,
+            s.net_host.c_str(), s.net_delay, s.net_code, s.net_players, s.net_stun.c_str());
+    fprintf(f, "auto_check_updates=%d\nauto_install_updates=%d\n", s.auto_check_updates, s.auto_install_updates);
     for (auto &p : s.shader_params) fprintf(f, "shader_param.%s=%g\n", p.first.c_str(), p.second);
     for (int p = 0; p < PLAYERS; p++)
         for (int i = 0; i < IN_COUNT; i++)
